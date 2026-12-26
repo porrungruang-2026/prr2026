@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ลงเวลาเข้าออกงาน</title>
+<style>
+  * { box-sizing: border-box; font-family: sans-serif; }
+  body { margin: 0; padding: 16px; background: #f4f5f7; color: #1f2430; }
+  main { max-width: 420px; margin: auto; text-align: center; }
+  video { width: 100%; max-height: 50vh; background: #000; border-radius: 12px; object-fit: contain; }
+  input, button { width: 100%; font-size: 20px; padding: 14px; margin-bottom: 10px; border-radius: 12px; }
+  input { border: 1px solid #c5c9d3; }
+  button { border: 0; color: #fff; font-weight: bold; }
+  button:disabled { opacity: .4; }
+  #in { background: #1a7f4b; padding: 22px; }
+  #out { background: #c0392b; padding: 22px; }
+  #flip { background: #4a5266; font-size: 16px; }
+  #msg { font-size: 18px; min-height: 50px; }
+  #who { font-size: 22px; font-weight: bold; min-height: 30px; margin: 0 0 8px; }
+  #area { font-size: 16px; padding: 10px; border-radius: 10px; margin: 0 0 10px; background: #e3e5ea; }
+  #area.ok { background: #d7f0e0; color: #11603a; }
+  #area.no { background: #fadcd9; color: #8b1e14; }
+</style>
+</head>
+<body>
+<main>
+  <h2>ลงเวลาเข้าออกงาน</h2>
+  <p id="area">กำลังหาตำแหน่ง...</p>
+  <input id="code" placeholder="รหัสพนักงาน เช่น 01" inputmode="numeric" maxlength="10">
+  <p id="who"></p>
+  <video id="video" autoplay playsinline muted></video>
+  <button id="flip">สลับกล้องหน้า/หลัง</button>
+  <button id="in" disabled>📷 ถ่ายรูป Check In</button>
+  <button id="out" disabled>📷 ถ่ายรูป Check Out</button>
+  <p id="msg" role="status">กำลังเปิดกล้อง...</p>
+</main>
+<script>
+  // วางลิงก์ Web app จาก Apps Script (ลงท้ายด้วย /exec)
+  const API_URL = 'https://script.google.com/macros/s/AKfycbx-PFo-WwPX4EESCJcyFMq9wUHBAcqwlg7M8_LGeZi69JhxxAe-jv_YkuwgSLhiXB7D/exec';
+
+  const $ = id => document.getElementById(id);
+  let facing = 'user', stream = null, sending = false;
+
+  const DEMO = !API_URL.startsWith('https://'); // ยังไม่ใส่ลิงก์ = โหมดดูหน้าตา
+  let shop = null, inRange = false, person = '', timer = null;
+
+  try { $('code').value = localStorage.getItem('code') || ''; } catch (e) {}
+
+  function buttons() {
+    $('in').disabled = $('out').disabled = !DEMO && (sending || !stream || !inRange || !person);
+    $('flip').disabled = sending;
+  }
+
+  function area(text, cls) {
+    $('area').textContent = text;
+    $('area').className = cls || '';
+  }
+
+  function meters(a, b) {
+    const rad = d => d * Math.PI / 180;
+    const x = Math.sin(rad(b.lat - a.lat) / 2) ** 2 +
+      Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+    return Math.round(2 * 6371000 * Math.asin(Math.sqrt(x)));
+  }
+
+  // นอกพื้นที่ = ปุ่มกดไม่ได้
+  async function watchArea() {
+    if (DEMO) return area('✅ อยู่ในพื้นที่ร้าน', 'ok');
+    try {
+      shop = await (await fetch(API_URL)).json();
+    } catch (e) {
+      return area('❌ ติดต่อระบบไม่ได้ ลองรีเฟรชหน้า', 'no');
+    }
+    if (!shop.lat && !shop.lng) return area('❌ ร้านยังไม่ได้ตั้งพิกัด', 'no');
+    navigator.geolocation.watchPosition(p => {
+      const d = meters({ lat: p.coords.latitude, lng: p.coords.longitude }, shop);
+      const weak = p.coords.accuracy > 100;
+      inRange = !weak && d <= shop.radius;
+      if (weak) area('⏳ GPS ยังไม่แม่น ลองขยับใกล้หน้าร้าน', 'no');
+      else if (inRange) area('✅ อยู่ในพื้นที่ร้าน (' + d + ' ม.)', 'ok');
+      else area('❌ อยู่นอกพื้นที่ ห่างจากร้าน ' + d + ' ม.', 'no');
+      buttons();
+    }, () => {
+      inRange = false;
+      area('❌ กรุณาเปิดและอนุญาตตำแหน่ง แล้วรีเฟรช', 'no');
+      buttons();
+    }, { enableHighAccuracy: true, maximumAge: 5000 });
+  }
+
+  // แสดงชื่อจากรหัส จะได้ไม่ลงผิดคน
+  function lookup() {
+    person = '';
+    $('who').textContent = '';
+    buttons();
+    clearTimeout(timer);
+    const code = $('code').value.trim();
+    if (!code) return;
+    timer = setTimeout(async () => {
+      try {
+        const r = DEMO ? { name: { '01': 'ฟ้า', '02': 'เฟริน' }[code] || '' }
+          : await (await fetch(API_URL + '?code=' + encodeURIComponent(code))).json();
+        if (code !== $('code').value.trim()) return;
+        person = r.name;
+        $('who').textContent = person ? '👤 ' + person : 'ไม่พบรหัสนี้';
+      } catch (e) {
+        $('who').textContent = 'เช็กรหัสไม่ได้ ลองพิมพ์ใหม่';
+      }
+      buttons();
+    }, 500);
+  }
+
+  function stopCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    buttons();
+  }
+
+  async function startCamera() {
+    stopCamera();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+      $('video').srcObject = stream;
+            $('video').style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+      $('msg').textContent = 'พร้อมถ่ายรูป';
+    } catch (e) {
+      $('msg').textContent = '❌ เปิดกล้องไม่ได้ กรุณาอนุญาตกล้อง และเปิดด้วย Safari หรือ Chrome';
+    }
+    buttons();
+  }
+
+  function getPosition() {
+    return new Promise(resolve => {
+      if (!navigator.geolocation) return resolve({});
+      navigator.geolocation.getCurrentPosition(
+        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+        () => resolve({}),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+  }
+
+  // ถ่ายจากภาพสดของกล้องเท่านั้น ไม่มีช่องเลือกไฟล์จากเครื่อง
+  function takePhoto(name) {
+    const v = $('video');
+    if (!v.videoWidth) return null;
+    const scale = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth * scale;
+    c.height = v.videoHeight * scale;
+    const g = c.getContext('2d');
+    g.drawImage(v, 0, 0, c.width, c.height);
+    g.fillStyle = 'rgba(0,0,0,.6)';
+    g.fillRect(0, c.height - 34, c.width, 34);
+    g.fillStyle = '#fff';
+    g.font = '18px sans-serif';
+    g.fillText(name + '  ' + new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }), 10, c.height - 11);
+    return c.toDataURL('image/jpeg', 0.7);
+  }
+
+  async function send(type) {
+    if (DEMO) { $('msg').textContent = '✅ ตัวอย่าง: ' + (person || 'ฟ้า') + ' บันทึกแล้ว (ยังไม่ได้ส่งจริง)'; return; }
+    const code = $('code').value.trim();
+    const name = person;
+    if (!name || !inRange) return;
+    const photo = takePhoto(name);
+    if (!photo) { $('msg').textContent = 'กล้องยังไม่พร้อม'; return; }
+    sending = true;
+    buttons();
+    $('video').pause();
+    $('msg').textContent = 'กำลังส่ง...';
+    try {
+      const position = await getPosition();
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ code, type, photo, ...position })
+      });
+      const r = await res.json();
+      $('msg').textContent = (r.ok ? '✅ ' : '❌ ') + r.message;
+      try { localStorage.setItem('code', code); } catch (e) {}
+    } catch (e) {
+      $('msg').textContent = '❌ ส่งไม่สำเร็จ เช็กอินเทอร์เน็ตแล้วลองใหม่';
+    }
+    sending = false;
+    buttons();
+    $('video').play();
+  }
+
+  $('in').onclick = () => send('IN');
+  $('out').onclick = () => send('OUT');
+  $('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+  document.addEventListener('visibilitychange', () => document.hidden ? stopCamera() : startCamera());
+  $('code').oninput = lookup;
+  lookup();
+  watchArea();
+  startCamera();
+</script>
+</body>
+</html>
