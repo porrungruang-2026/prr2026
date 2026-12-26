@@ -162,7 +162,7 @@
     const code = $('code').value.trim();
     const name = person;
     if (!name || !inRange) return;
-    const photo = takePhoto(name);
+    const photo = takePhoto(name + (type === 'IN' ? '  เข้างาน' : '  ออกงาน'));
     if (!photo) { $('msg').textContent = 'กล้องยังไม่พร้อม'; return; }
     sending = true;
     buttons();
